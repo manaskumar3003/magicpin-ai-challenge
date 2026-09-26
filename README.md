@@ -24,6 +24,9 @@ python -m pytest tests -q                                    # 32 checks
    dataset ships many as `{"placeholder": true}`, and the judge injects unseen
    kinds), the strategy grounds in merchant/customer data instead of inventing
    the payload it wishes it had. Unmapped kinds reach a grounded catch-all.
+   Where the category digest carries a finding, strategies cite it with its
+   source and act on its `actionable` — e.g. a weekend IPL match gets "skip the
+   match-night promo, push delivery", backed by the category's own order data.
 3. **Voice** (`voice.py`) — register per vertical (clinical-peer for dentists,
    coach for gyms). Facts stay in English so citations and prices stay
    checkable; the ask switches to Hindi when the audience's language says so.
@@ -35,16 +38,22 @@ python -m pytest tests -q                                    # 32 checks
    introduce no name, source or acronym the draft did not already contain — the
    non-numeric half of fabrication. Failure means the message is not sent.
 5. **Planner** (`planner.py`) — ranks on urgency and merchant fit, one message
-   per *recipient* per tick, capped at 20. Drops expired triggers, spent
-   suppression keys, opted-out merchants and customer sends without a consent
-   basis. Candidates are filtered before composing, then composed in parallel
+   per *recipient* per tick, capped at 20. Drops spent suppression keys,
+   opted-out merchants and customer sends without a consent basis. It does not
+   re-check `expires_at`: `available_triggers` is the judge's own list of what is
+   active, and the local simulator sends the wall clock against April-dated
+   triggers — a clock check there silenced 21 of 25 seed triggers. Candidates are filtered before composing, then composed in parallel
    under an 8s deadline, so a full 20-action tick lands in ~8s against the
    harness's 30s limit. `{"actions": []}` is a normal outcome.
 6. **Reply machine** (`reply.py`) — detectors in priority order: hostile → end
-   plus a 30-day merchant opt-out; auto-reply → prompt once, back off 24h, then
-   close; explicit intent → deliver and ask only for CONFIRM, never re-qualify;
-   out-of-scope → decline in a clause and return to the thread; "later" → wait;
-   engaged → advance exactly one step.
+   plus a 30-day merchant opt-out; auto-reply (canned phrasing, or the same long
+   message twice) → prompt once, back off 24h, then close; a customer's turn →
+   book the slot they picked / confirm / close, in the merchant's voice; explicit
+   deferral → wait, even alongside a yes; a soft "no" → close quietly, no global
+   opt-out; "yes" → deliver a concrete, grounded artefact that matches the advice
+   already given, and ask only for CONFIRM; CONFIRM → report it done; in-scope
+   question → answer from pushed facts; out-of-scope → decline and return to the
+   thread.
 
 Auto-reply strikes are counted **per merchant, not per conversation**, because
 the replay harness opens a fresh conversation id for each canned reply — a
