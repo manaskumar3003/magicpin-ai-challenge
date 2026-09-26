@@ -1,0 +1,10 @@
+.venv
+.git
+.env
+expanded
+dataset
+examples
+tests
+__pycache__
+*.md
+judge_simulator.py
