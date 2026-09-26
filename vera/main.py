@@ -79,7 +79,8 @@ async def tick(body: TickRequest) -> dict:
 @app.post("/v1/reply")
 async def reply(body: ReplyRequest) -> dict:
     return reply_mod.respond(store, body.conversation_id, body.message,
-                             merchant_id=body.merchant_id, turn_number=body.turn_number)
+                             merchant_id=body.merchant_id, turn_number=body.turn_number,
+                             from_role=body.from_role)
 
 
 @app.post("/v1/teardown")

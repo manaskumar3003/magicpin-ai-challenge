@@ -55,6 +55,7 @@ class Store:
         self.sent_suppression: dict[str, str] = {}
         self.merchant_optout_until: dict[str, float] = {}
         self.autoreply_strikes: dict[str, dict[str, int]] = {}
+        self.message_counts: dict[str, dict[str, int]] = {}
         self.merchant_backoff_until: dict[str, float] = {}
 
     # ---------------------------------------------------------------- contexts
@@ -143,6 +144,14 @@ class Store:
             per_merchant[key] = per_merchant.get(key, 0) + 1
             return per_merchant[key]
 
+    def count_message(self, merchant_id: str, message: str) -> int:
+        """How many times this merchant has sent this exact text (repeat = machine)."""
+        with self._lock:
+            per_merchant = self.message_counts.setdefault(merchant_id, {})
+            key = fingerprint(message)
+            per_merchant[key] = per_merchant.get(key, 0) + 1
+            return per_merchant[key]
+
     def reset(self) -> None:
         """Wipe all state (POST /v1/teardown)."""
         with self._lock:
@@ -151,4 +160,5 @@ class Store:
             self.sent_suppression.clear()
             self.merchant_optout_until.clear()
             self.autoreply_strikes.clear()
+            self.message_counts.clear()
             self.merchant_backoff_until.clear()
