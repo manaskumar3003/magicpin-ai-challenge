@@ -556,10 +556,23 @@ def test_artefact_matches_the_advice_given(loaded, data):
 
 
 @pytest.mark.parametrize("key, expected", [
-    ("sk-ant-abc", "anthropic"), ("AIzaSyXYZ", "gemini"), ("sk-proj-123", "openai")])
+    ("sk-ant-abc", "anthropic"), ("AIzaSyXYZ", "gemini"), ("AQ.Ab8xyz", "gemini"),
+    ("sk-proj-123", "openai")])
 def test_llm_provider_follows_the_key(monkeypatch, key, expected):
     from vera import llm
     monkeypatch.setenv("VERA_LLM_API_KEY", key)
     monkeypatch.delenv("VERA_LLM_MODEL", raising=False)
     assert llm.provider() == expected
     assert llm.model() == llm.DEFAULT_MODELS[expected]
+
+
+def test_llm_breaker_trips_then_recovers_after_cooldown(monkeypatch):
+    from vera import llm
+    monkeypatch.setenv("VERA_LLM_API_KEY", "AIzaTEST")
+    monkeypatch.setattr(llm, "_openai_compatible", lambda prompt, timeout: None)
+    monkeypatch.setattr(llm, "_failures", 0)
+    for i in range(llm.MAX_CONSECUTIVE_FAILURES):
+        assert llm.polish(f"draft {i}?", "peer") is None
+    assert llm.enabled() is False                     # tripped
+    monkeypatch.setattr(llm, "_tripped_at", llm._tripped_at - llm.COOLDOWN_S - 1)
+    assert llm.enabled() is True                      # cooldown over: retries

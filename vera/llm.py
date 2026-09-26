@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 
@@ -40,11 +41,19 @@ DEFAULT_BASES = {"gemini": "https://generativelanguage.googleapis.com/v1beta/ope
                  "openai": "https://api.openai.com/v1"}
 
 # A dead key, exhausted quota or unreachable endpoint must not cost latency on
-# every action for the rest of the test window.
+# every action. After three failures polish pauses, then retries after a cooldown:
+# "high demand" 503s are transient, and one bad minute should not disable it for
+# the rest of the test window.
 MAX_CONSECUTIVE_FAILURES = 3
+COOLDOWN_S = 120
+
+# Must stay under the planner's tick deadline, so a slow rewrite falls back to
+# the deterministic draft instead of costing the whole action.
+DEFAULT_TIMEOUT_S = 5.0
 
 _cache: dict[str, str] = {}
 _failures = 0
+_tripped_at = 0.0
 _client: anthropic.Anthropic | None = None
 
 
@@ -56,7 +65,10 @@ def provider() -> str:
     key = _api_key()
     if key.startswith("sk-ant-"):
         return "anthropic"
-    return "gemini" if key.startswith("AIza") else "openai"
+    # Google issues both "AIza…" and newer "AQ.…" keys; a gemini-* model name also settles it.
+    if key.startswith(("AIza", "AQ.")) or os.getenv("VERA_LLM_MODEL", "").startswith("gemini"):
+        return "gemini"
+    return "openai"
 
 
 def model() -> str:
@@ -64,7 +76,14 @@ def model() -> str:
 
 
 def enabled() -> bool:
-    return bool(_api_key()) and _failures < MAX_CONSECUTIVE_FAILURES
+    global _failures
+    if not _api_key():
+        return False
+    if _failures >= MAX_CONSECUTIVE_FAILURES:
+        if time.monotonic() - _tripped_at < COOLDOWN_S:
+            return False
+        _failures = 0  # cooldown over: try again
+    return True
 
 
 def _anthropic(prompt: str, timeout: float) -> str | None:
@@ -117,14 +136,14 @@ def polish(draft_body: str, register: str, timeout: float | None = None) -> str 
     """
     if not enabled():
         return None
-    budget = timeout if timeout is not None else float(os.getenv("VERA_LLM_BUDGET_S", "8"))
+    budget = timeout if timeout is not None else float(os.getenv("VERA_LLM_BUDGET_S", DEFAULT_TIMEOUT_S))
     prompt = (f"Register: {register}\n\nDRAFT TO TIGHTEN:\n{draft_body}\n\n"
               f"Reworded message (same facts, same language mix, tighter):")
     key = hashlib.sha256(f"{provider()}:{model()}:{prompt}".encode()).hexdigest()
     if key in _cache:
         return _cache[key]
 
-    global _failures
+    global _failures, _tripped_at
     call = _anthropic if provider() == "anthropic" else _openai_compatible
     result = call(prompt, budget)
     if result:
@@ -132,4 +151,6 @@ def polish(draft_body: str, register: str, timeout: float | None = None) -> str 
         _cache[key] = result
     else:
         _failures += 1
+        if _failures == MAX_CONSECUTIVE_FAILURES:
+            _tripped_at = time.monotonic()
     return result

@@ -16,7 +16,7 @@ MAX_ACTIONS_PER_TICK = 20
 # parallel against a deadline well inside that: whatever is ready is sent, the
 # rest is dropped and picked up next tick. A late response is a lost tick.
 TICK_BUDGET_S = float(os.getenv("VERA_TICK_BUDGET_S", "8"))
-MAX_COMPOSE_WORKERS = 8
+MAX_COMPOSE_WORKERS = MAX_ACTIONS_PER_TICK  # one wave: a tick costs one model call, not three
 
 # Service messages (their own booking/recall/refill) need any standing consent.
 # Marketing creates new demand, so it needs explicit promotional consent.
