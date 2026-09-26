@@ -26,9 +26,15 @@ SYSTEM = (
 
 _cache: dict[str, str] = {}
 
+# A dead key, exhausted quota or unreachable endpoint must not cost latency on
+# every action for the rest of the test window. After this many consecutive
+# failures the polish stage switches itself off for the process.
+MAX_CONSECUTIVE_FAILURES = 3
+_failures = 0
+
 
 def enabled() -> bool:
-    return bool(os.getenv("VERA_LLM_API_KEY"))
+    return bool(os.getenv("VERA_LLM_API_KEY")) and _failures < MAX_CONSECUTIVE_FAILURES
 
 
 def _request(prompt: str, timeout: float) -> str | None:
@@ -71,7 +77,11 @@ def polish(draft_body: str, fact_lines: list[str], register: str,
     key = hashlib.sha256(prompt.encode()).hexdigest()
     if key in _cache:
         return _cache[key]
+    global _failures
     result = _request(prompt, budget)
     if result:
+        _failures = 0
         _cache[key] = result
+    else:
+        _failures += 1
     return result
