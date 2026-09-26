@@ -31,12 +31,15 @@ python -m pytest tests -q                                    # 32 checks
 4. **Guardrail fence** (`guardrails.py`) — every body, deterministic or
    polished, must pass: no URL, no ungrounded number, no category taboo, no
    internal jargon or slug leak, exactly one CTA and it lands last, not a repeat
-   of anything already sent on that thread. Failure means the message is not
-   sent at all.
+   of anything already sent on that thread. A reworded body must additionally
+   introduce no name, source or acronym the draft did not already contain — the
+   non-numeric half of fabrication. Failure means the message is not sent.
 5. **Planner** (`planner.py`) — ranks on urgency and merchant fit, one message
    per *recipient* per tick, capped at 20. Drops expired triggers, spent
    suppression keys, opted-out merchants and customer sends without a consent
-   basis. `{"actions": []}` is a normal outcome.
+   basis. Candidates are filtered before composing, then composed in parallel
+   under an 8s deadline, so a full 20-action tick lands in ~8s against the
+   harness's 30s limit. `{"actions": []}` is a normal outcome.
 6. **Reply machine** (`reply.py`) — detectors in priority order: hostile → end
    plus a 30-day merchant opt-out; auto-reply → prompt once, back off 24h, then
    close; explicit intent → deliver and ask only for CONFIRM, never re-qualify;
@@ -51,8 +54,18 @@ per-conversation counter never reaches the threshold and the bot never exits.
 
 - **Determinism first.** The deterministic path is the product; `llm.py` only
   rewords a draft and its output must clear the same fence. No API key, dead
-  endpoint or quota wall degrades quality instead of causing an outage, and
-  temperature 0 plus prompt-hash caching keeps identical inputs identical.
+  endpoint or quota wall degrades quality instead of causing an outage — after
+  three consecutive failures the stage switches itself off. Current Claude
+  models reject `temperature`, so sampling cannot be pinned: prompt-hash caching
+  holds a rewrite stable within a run, and the deterministic composer is what
+  makes the bot reproducible. Leave polish off when byte-exact replay matters.
+- **One signal, not every fact.** The rubric penalises stacking, so hooks quote
+  one signal plus at most one supporting clause, and the rewrite stage is not
+  shown the fact pack at all — it can only tighten what the draft already chose.
+- **Malformed context is expected.** Pushed context is not assumed well-formed:
+  non-numeric metrics, null sub-objects, a payload that is not a dict, a
+  non-string language preference and an unparseable `now` are all tolerated,
+  and an unparseable clock does not silently expire every trigger.
 - **Silence over filler.** A strategy with nothing to stand on returns nothing,
   and a body that fails validation is dropped rather than repaired loosely.
 - **Consent gated by what the message is, not the trigger kind.** Service
