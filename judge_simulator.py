@@ -205,7 +205,8 @@ class AnthropicProvider(LLMProvider):
         )
         resp = urlrequest.urlopen(req, timeout=TIMEOUT_LLM)
         data = json.loads(resp.read().decode("utf-8"))
-        return data["content"][0]["text"]
+        # Current models think by default, so content[0] is a thinking block.
+        return next(b["text"] for b in data["content"] if b.get("type") == "text")
 
 
 class GeminiProvider(LLMProvider):
