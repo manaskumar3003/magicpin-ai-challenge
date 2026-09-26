@@ -20,17 +20,19 @@ Author: magicpin AI Challenge Team
 # ██████  CONFIGURATION - EDIT THIS SECTION ██████
 # =============================================================================
 
+import os  # noqa: E402  (hoisted so the config block can read env vars)
+
 # Your bot's URL (where your bot is running)
-BOT_URL = "http://localhost:8080"
+BOT_URL = os.getenv("BOT_URL", "http://localhost:8080")
 
 # Choose your LLM provider: "openai", "anthropic", "gemini", "deepseek", "groq", "ollama", "openrouter"
-LLM_PROVIDER = "openai"
+LLM_PROVIDER = os.getenv("JUDGE_PROVIDER", "openai")
 
 # Your API key (paste your key here)
-LLM_API_KEY = ""  # <-- PUT YOUR API KEY HERE
+LLM_API_KEY = os.getenv("JUDGE_API_KEY", "")  # prefer the env var; never paste a key here
 
 # Model to use (leave empty for default, or specify like "gpt-4o", "claude-3-5-sonnet-20241022", etc.)
-LLM_MODEL = ""  # <-- Optional: specify model or leave empty for default
+LLM_MODEL = os.getenv("JUDGE_MODEL", "")  # set explicitly; the built-in defaults are from 2024
 
 # For Ollama only: local server URL
 OLLAMA_URL = "http://localhost:11434"
