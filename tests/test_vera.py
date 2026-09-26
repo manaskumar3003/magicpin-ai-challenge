@@ -197,8 +197,11 @@ def test_opted_out_merchant_is_never_messaged_again(loaded):
     assert plan(loaded, "2026-04-26T10:35:00Z", ["trg_001_research_digest_dentists"]) == []
 
 
-def test_expired_trigger_is_dropped(loaded):
-    assert plan(loaded, "2027-01-01T00:00:00Z", ["trg_001_research_digest_dentists"]) == []
+def test_listed_trigger_is_honoured_regardless_of_clock(loaded):
+    """The judge's available_triggers list is authoritative. The local simulator
+    sends the wall clock against April-dated triggers; dropping on expiry there
+    silenced 21 of 25 seed triggers."""
+    assert plan(loaded, "2027-01-01T00:00:00Z", ["trg_001_research_digest_dentists"])
 
 
 def test_tick_respects_the_action_cap(loaded, data):
@@ -462,3 +465,91 @@ def test_oversized_and_concurrent_pushes_are_handled(client, data):
         t.join()
     assert not errors
     assert client.get("/v1/healthz").json()["contexts_loaded"]["merchant"] >= 17
+
+
+# ------------------------------------------------------ multi-turn replay
+
+def _fresh_thread(loaded) -> str:
+    """Open a real thread via a tick, the way the harness does."""
+    action = plan(loaded, "2026-04-26T10:35:00Z", ["trg_001_research_digest_dentists"])[0]
+    return action["conversation_id"]
+
+
+def test_bare_yes_is_intent_and_delivers_an_artefact(loaded):
+    move = respond(loaded, _fresh_thread(loaded), "Yes", MEERA, 2)
+    assert move["action"] == "send"
+    assert '"' in move["body"]                      # an actual quoted draft, not a promise
+    assert "confirm" in move["body"].lower()
+
+
+def test_full_conversation_yes_confirm_thanks(loaded):
+    conv = _fresh_thread(loaded)
+    first = respond(loaded, conv, "yes go ahead", MEERA, 2)
+    second = respond(loaded, conv, "CONFIRM", MEERA, 3)
+    third = respond(loaded, conv, "thanks", MEERA, 4)
+    assert first["action"] == "send"
+    assert second["action"] == "send" and second["body"] != first["body"]   # completion, not a repeat
+    assert third["action"] == "end"
+
+
+def test_soft_no_closes_without_global_opt_out(loaded):
+    move = respond(loaded, _fresh_thread(loaded), "No thanks", MEERA, 2)
+    assert move["action"] == "end"
+    assert not loaded.is_opted_out(MEERA)           # a soft no is not "never contact me"
+
+
+def test_no_problem_is_not_a_decline(loaded):
+    move = respond(loaded, _fresh_thread(loaded), "No problem, go ahead", MEERA, 2)
+    assert move["action"] == "send"
+
+
+def test_explicit_deferral_beats_a_yes(loaded):
+    move = respond(loaded, _fresh_thread(loaded), "ok but later", MEERA, 2)
+    assert move["action"] == "wait"
+
+
+def test_human_thank_you_is_not_an_auto_reply(loaded):
+    move = respond(loaded, "conv_thanks", "Shukriya", MEERA, 2)
+    assert "auto-reply" not in (move.get("body") or "").lower()
+
+
+def test_repeated_non_canned_message_is_treated_as_auto_reply(loaded):
+    canned = "Hello! We are open 10am to 9pm, all days. Visit us anytime."
+    first = respond(loaded, "conv_r1", canned, MEERA, 2)
+    second = respond(loaded, "conv_r2", canned, MEERA, 3)
+    assert "auto-reply" not in (first.get("body") or "").lower()
+    assert "auto-reply" in (second.get("body") or "").lower()
+
+
+def test_in_scope_question_is_answered_from_facts(loaded):
+    move = respond(loaded, _fresh_thread(loaded), "What offer is live right now?", MEERA, 2)
+    assert move["action"] == "send"
+    assert "299" in move["body"]                    # Meera's real live offer price
+
+
+def test_customer_slot_pick_confirms_in_merchant_voice(loaded, data):
+    recall = next(t["id"] for t in data["triggers"].values()
+                  if t["kind"] == "recall_due" and t.get("customer_id") == "c_001_priya_for_m001")
+    action = plan(loaded, "2026-04-26T10:35:00Z", [recall])[0]
+    move = respond(loaded, action["conversation_id"], "2", MEERA, 2, from_role="customer")
+    assert move["action"] == "send"
+    assert "Thu 6 Nov" in move["body"]              # the second offered slot
+    assert "main " not in move["body"].lower()      # not Vera's first person
+
+
+def test_customer_decline_just_closes(loaded, data):
+    recall = next(t["id"] for t in data["triggers"].values()
+                  if t["kind"] == "recall_due" and t.get("customer_id") == "c_001_priya_for_m001")
+    action = plan(loaded, "2026-04-26T10:35:00Z", [recall])[0]
+    move = respond(loaded, action["conversation_id"], "nahi", MEERA, 2, from_role="customer")
+    assert move["action"] == "end"
+    assert not loaded.is_opted_out(MEERA)           # a customer's no never mutes the merchant
+
+
+def test_artefact_matches_the_advice_given(loaded, data):
+    """Weekend IPL: the advice was 'skip the promo, push delivery' — the draft must agree."""
+    ipl = next(t["id"] for t in data["triggers"].values() if t["kind"] == "ipl_match_today")
+    action = plan(loaded, "2026-04-26T10:35:00Z", [ipl])[0]
+    move = respond(loaded, action["conversation_id"], "ok do it", action["merchant_id"], 2)
+    assert "delivery" in move["body"].lower()
+    assert "Buy 1 Pizza" not in move["body"]
