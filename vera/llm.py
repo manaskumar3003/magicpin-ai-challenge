@@ -19,8 +19,10 @@ import anthropic
 SYSTEM = (
     "You rewrite WhatsApp messages for Indian local-business owners. You are Vera, "
     "a colleague — never a marketer.\n"
+    "You REWORD the draft. You never add to it.\n"
     "RULES, all mandatory:\n"
-    "- Use ONLY the facts given. Never add a number, date, name or citation.\n"
+    "- Add no fact, number, date, name, source or claim that is not already in the draft.\n"
+    "- Do not elaborate or explain. One signal per message — the draft already chose it.\n"
     "- Keep every number exactly as written.\n"
     "- No URLs. No emoji beyond one, if it already fits.\n"
     "- Exactly one question, and it must be the final sentence.\n"
@@ -79,17 +81,18 @@ def _request(prompt: str, timeout: float) -> str | None:
     return text or None
 
 
-def polish(draft_body: str, fact_lines: list[str], register: str,
-           timeout: float | None = None) -> str | None:
-    """Reword `draft_body` within the facts. Returns None if unavailable."""
+def polish(draft_body: str, register: str, timeout: float | None = None) -> str | None:
+    """Reword `draft_body`. Returns None if unavailable.
+
+    The fact pack is deliberately not sent: the draft already selected one
+    signal, and offering the rest invites the model to stack facts — which the
+    rubric penalises.
+    """
     if not enabled():
         return None
     budget = timeout if timeout is not None else float(os.getenv("VERA_LLM_BUDGET_S", "8"))
-    prompt = (
-        f"Register: {register}\n\nFACTS YOU MAY USE (nothing else):\n"
-        + "\n".join(f"- {line}" for line in fact_lines)
-        + f"\n\nDRAFT TO TIGHTEN:\n{draft_body}\n\nRewritten message:"
-    )
+    prompt = (f"Register: {register}\n\nDRAFT TO TIGHTEN:\n{draft_body}\n\n"
+              f"Reworded message (same facts, same language mix, tighter):")
     key = hashlib.sha256(prompt.encode()).hexdigest()
     if key in _cache:
         return _cache[key]

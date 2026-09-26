@@ -19,6 +19,34 @@ INTERNAL_WORDS = re.compile(
 # Multi-choice slot offers are explicitly allowed to enumerate options.
 MULTI_CTA_OK = {"multi_choice_slot"}
 
+# Capitalised tokens a rewrite may use without them appearing in the draft.
+REWRITE_ALLOWED = {
+    "confirm", "stop", "yes", "no", "ok", "reply", "vera", "hi", "dr", "whatsapp",
+    "google", "ji", "aap", "aapka", "aapke", "main", "kya", "haan",
+}
+CAPITALISED = re.compile(r"\b[A-Z][A-Za-z0-9&.'-]{2,}\b")
+
+
+def unsupported_terms(candidate: str, reference: str) -> list[str]:
+    """Capitalised terms in `candidate` that `reference` never mentions.
+
+    Used on LLM-reworded bodies only. A rewrite may rephrase freely but must not
+    introduce a name, source or acronym of its own — that is the non-numeric half
+    of fabrication, which the number check cannot see. Sentence-initial words are
+    skipped because ordinary words get capitalised there. A false positive only
+    costs us the rewrite, so the check errs strict.
+    """
+    reference_lower = reference.lower()
+    starts = {s.split(" ")[0] for s in sentences(candidate)}
+    suspicious = []
+    for token in CAPITALISED.findall(candidate):
+        if token in starts or token.lower() in REWRITE_ALLOWED:
+            continue
+        if token.lower() in reference_lower:
+            continue
+        suspicious.append(token)
+    return suspicious
+
 
 def sentences(body: str) -> list[str]:
     parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+", body.strip()) if s.strip()]
