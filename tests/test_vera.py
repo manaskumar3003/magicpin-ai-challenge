@@ -343,3 +343,122 @@ def test_updated_context_version_reaches_the_next_message(client, data):
     actions = client.post("/v1/tick", json={
         "now": "2026-04-26T10:35:00Z", "available_triggers": [trigger["id"]]}).json()["actions"]
     assert actions and "9,137" in actions[0]["body"]
+
+
+# ------------------------------------------------------- degenerate input
+
+DEGENERATE = [
+    ("empty category", {"category": {}}),
+    ("empty merchant", {"merchant": {}}),
+    ("empty trigger", {"trigger": {}}),
+    ("category without voice", {"drop_category": "voice"}),
+    ("merchant without identity", {"drop_merchant": "identity"}),
+    ("merchant without performance", {"drop_merchant": "performance"}),
+    ("null sub-objects", {"merchant_patch": {"performance": None, "offers": None,
+                                             "signals": None, "identity": None}}),
+    ("performance holding strings", {"merchant_patch": {
+        "performance": {"views": "lots", "ctr": "high", "delta_7d": {"views_pct": "up"}}}}),
+    ("payload is a list", {"trigger_patch": {"payload": [1, 2, 3]}}),
+    ("payload is None", {"trigger_patch": {"payload": None}}),
+    ("unknown trigger kind", {"trigger_patch": {"kind": "invented_kind_2099"}}),
+    ("unparseable dates", {"trigger_patch": {"payload": {"due_date": "nope",
+                                                         "x_iso": "2026-13-45"}}}),
+    ("emoji and markup in name", {"merchant_patch": {
+        "identity": {"name": "Dr 🦷 M<b>&</b>x", "owner_first_name": "🦷", "languages": ["hi"]}}}),
+    ("5k-char name", {"merchant_patch": {
+        "identity": {"name": "X" * 5000, "owner_first_name": "Y" * 2000}}}),
+]
+
+
+@pytest.mark.parametrize("label, mutation", DEGENERATE, ids=[d[0] for d in DEGENERATE])
+def test_degenerate_context_never_raises(data, label, mutation):
+    """Judge-injected context is not guaranteed well-formed. Compose or stay silent."""
+    category = mutation.get("category", dict(data["categories"]["dentists"]))
+    merchant = mutation.get("merchant", json.loads(json.dumps(data["merchants"][MEERA])))
+    trigger = mutation.get("trigger",
+                           dict(data["triggers"]["trg_001_research_digest_dentists"]))
+    if "drop_category" in mutation:
+        category = {k: v for k, v in category.items() if k != mutation["drop_category"]}
+    if "drop_merchant" in mutation:
+        merchant = {k: v for k, v in merchant.items() if k != mutation["drop_merchant"]}
+    merchant.update(mutation.get("merchant_patch", {}))
+    trigger.update(mutation.get("trigger_patch", {}))
+
+    message = compose(category, merchant, trigger, None,
+                      now="2026-04-26T10:35:00Z", use_llm=False)
+    if message is not None:           # silence is an acceptable outcome
+        assert message.body.strip()
+        assert "None" not in message.body
+        assert "http" not in message.body
+
+
+def test_non_numeric_metrics_are_dropped_not_printed(data):
+    merchant = json.loads(json.dumps(data["merchants"][MEERA]))
+    merchant["performance"] = {"views": "many", "ctr": "high", "window_days": None}
+    pack = facts_mod.build(data["categories"]["dentists"], merchant,
+                           data["triggers"]["trg_001_research_digest_dentists"])
+    assert "views" not in pack.items and "ctr" not in pack.items
+
+
+def test_non_string_language_preference_is_tolerated(data):
+    customer = json.loads(json.dumps(data["customers"]["c_001_priya_for_m001"]))
+    customer["identity"]["language_pref"] = 12345
+    voice = voice_mod.resolve(data["categories"]["dentists"], data["merchants"][MEERA], customer)
+    assert voice.lang in {"en", "hi"}
+
+
+def test_unparseable_now_does_not_expire_everything(loaded):
+    """A bad clock must not silently suppress every trigger."""
+    assert plan(loaded, "not-a-timestamp", ["trg_001_research_digest_dentists"])
+
+
+# ---------------------------------------------------------- rewrite safety
+
+def test_rewrite_may_not_introduce_new_names_or_sources():
+    draft = "Dr. Meera, JIDA Oct 2026 p.14 landed — 38% lower recurrence. Draft it?"
+    reference = draft + " high risk adults"
+    assert guardrails.unsupported_terms(draft, reference) == []
+    invented = draft.replace("JIDA", "Lancet India")
+    assert guardrails.unsupported_terms(invented, reference)
+    # Rewording and Hindi code-mix must not be flagged.
+    reworded = "Dr. Meera, JIDA Oct 2026 p.14: 38% lower recurrence. Main draft kar dun?"
+    assert guardrails.unsupported_terms(reworded, reference) == []
+
+
+# ------------------------------------------------------------ tick limits
+
+def test_tick_is_capped_and_deduped_under_load(loaded, data):
+    """100 triggers offered at once still yields at most 20, one per recipient."""
+    actions = plan(loaded, "2026-04-26T10:35:00Z", list(data["triggers"]))
+    assert len(actions) <= 20
+    recipients = [a["customer_id"] or a["merchant_id"] for a in actions]
+    assert len(recipients) == len(set(recipients))
+
+
+def test_oversized_and_concurrent_pushes_are_handled(client, data):
+    """A ~400KB payload (under the 500KB cap) is accepted, and parallel pushes are safe."""
+    import threading
+
+    big = dict(data["merchants"][MEERA])
+    big["filler"] = "x" * 400_000
+    assert client.post("/v1/context", json={
+        "scope": "merchant", "context_id": "m_big", "version": 1, "payload": big,
+    }).status_code == 200
+
+    errors: list[Exception] = []
+
+    def push(index: int) -> None:
+        try:
+            client.post("/v1/context", json={
+                "scope": "merchant", "context_id": f"m_thread_{index}",
+                "version": 1, "payload": data["merchants"][MEERA]})
+        except Exception as exc:                        # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=push, args=(i,)) for i in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert client.get("/v1/healthz").json()["contexts_loaded"]["merchant"] >= 17
