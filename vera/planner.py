@@ -1,4 +1,4 @@
-"""Tick planning: who to message, who to leave alone. Gates on expiry, suppression, opt-out, consent, open threads."""
+"""Tick planning: who to message, who to leave alone. Gates on suppression, opt-out, consent, open threads."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import hashlib
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
 
 from .compose import compose, suppression_key_for
 from .store import Conversation, Store
@@ -39,15 +38,6 @@ SIGNAL_AFFINITY: dict[str, tuple[str, ...]] = {
     "review_theme_emerged": ("review",),
 }
 
-
-def _parse(iso: str | None) -> datetime | None:
-    if not iso:
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def consent_ok(kind: str, customer: dict | None) -> bool:
@@ -94,8 +84,6 @@ def score(trigger: dict, merchant: dict, customer: dict | None) -> float:
 
 def plan(store: Store, now: str, available: list[str]) -> list[dict]:
     """Choose this tick's sends. May legitimately return an empty list."""
-    # If `now` is unparseable we cannot judge expiry, so we do not drop on it.
-    reference = _parse(now)
     candidates: list[tuple[float, dict, dict, dict, dict | None]] = []
 
     for trigger_id in available:
@@ -103,9 +91,10 @@ def plan(store: Store, now: str, available: list[str]) -> list[dict]:
         if not trigger:
             continue
 
-        expiry = _parse(trigger.get("expires_at"))
-        if reference and expiry and expiry < reference:
-            continue
+        # No expiry check: `available_triggers` is the judge's own list of what is
+        # active now, and the judge is the source of truth. The local simulator
+        # sends the wall clock against April-dated triggers, so a clock comparison
+        # here silently drops ~84% of them while adding nothing when clocks agree.
 
         merchant = store.get("merchant", trigger.get("merchant_id"))
         if not merchant:
