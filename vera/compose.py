@@ -39,7 +39,7 @@ def _join_salutation(salutation: str, hook: str) -> str:
     return f"{salutation}, {hook}".strip()
 
 
-def _suppression_key(trigger: dict, merchant_id: str, now: str) -> str:
+def suppression_key_for(trigger: dict, merchant_id: str, now: str) -> str:
     existing = trigger.get("suppression_key")
     if existing:
         return existing
@@ -101,9 +101,12 @@ def compose(category: dict, merchant: dict, trigger: dict,
 
     polished_body = None
     if use_llm and llm.enabled():
-        candidate = llm.polish(body, facts.lines(), voice.register)
-        if candidate and not guardrails.check(candidate, allowed, taboos,
-                                              draft.cta_label, prior_bodies):
+        candidate = llm.polish(body, voice.register)
+        reference = body + " " + " ".join(facts.items.values())
+        if (candidate
+                and not guardrails.check(candidate, allowed, taboos,
+                                         draft.cta_label, prior_bodies)
+                and not guardrails.unsupported_terms(candidate, reference)):
             polished_body = candidate
 
     final = polished_body or body
@@ -111,7 +114,7 @@ def compose(category: dict, merchant: dict, trigger: dict,
         body=final,
         cta=draft.cta_label,
         send_as=send_as,
-        suppression_key=_suppression_key(trigger, merchant.get("merchant_id", ""), now),
+        suppression_key=suppression_key_for(trigger, merchant.get("merchant_id", ""), now),
         rationale=f"{draft.rationale} Levers: {', '.join(draft.levers)}.",
         template_name=_template_name(trigger, send_as),
         template_params=[voice.salutation, draft.hook, ask or ""],

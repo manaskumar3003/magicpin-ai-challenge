@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
-from .compose import compose
+from .compose import compose, suppression_key_for
 from .store import Conversation, Store
 
 MAX_ACTIONS_PER_TICK = 20
+
+# The harness allows 30s per tick and retries nothing. Composition runs in
+# parallel against a deadline well inside that: whatever is ready is sent, the
+# rest is dropped and picked up next tick. A late response is a lost tick.
+TICK_BUDGET_S = float(os.getenv("VERA_TICK_BUDGET_S", "8"))
+MAX_COMPOSE_WORKERS = 8
 
 # Service messages (their own booking/recall/refill) need any standing consent.
 # Marketing creates new demand, so it needs explicit promotional consent.
@@ -85,7 +94,8 @@ def score(trigger: dict, merchant: dict, customer: dict | None) -> float:
 
 def plan(store: Store, now: str, available: list[str]) -> list[dict]:
     """Choose this tick's sends. May legitimately return an empty list."""
-    reference = _parse(now) or datetime.now(timezone.utc)
+    # If `now` is unparseable we cannot judge expiry, so we do not drop on it.
+    reference = _parse(now)
     candidates: list[tuple[float, dict, dict, dict, dict | None]] = []
 
     for trigger_id in available:
@@ -94,7 +104,7 @@ def plan(store: Store, now: str, available: list[str]) -> list[dict]:
             continue
 
         expiry = _parse(trigger.get("expires_at"))
-        if expiry and expiry < reference:
+        if reference and expiry and expiry < reference:
             continue
 
         merchant = store.get("merchant", trigger.get("merchant_id"))
@@ -118,11 +128,13 @@ def plan(store: Store, now: str, available: list[str]) -> list[dict]:
 
     candidates.sort(key=lambda row: row[0], reverse=True)
 
-    actions: list[dict] = []
+    # Select before composing: dedupe by recipient, drop spent suppression keys
+    # and already-open threads. All of that is cheap, so only the work that can
+    # actually be sent pays for an LLM call.
+    selected: list[tuple[dict, dict, dict, dict | None, str, str]] = []
     used_recipients: set[str] = set()
-
     for _, trigger, merchant, category, customer in candidates:
-        if len(actions) >= MAX_ACTIONS_PER_TICK:
+        if len(selected) >= MAX_ACTIONS_PER_TICK:
             break
         merchant_id = merchant.get("merchant_id", "")
         # One message per *recipient* per tick. A customer-facing send goes to the
@@ -131,17 +143,46 @@ def plan(store: Store, now: str, available: list[str]) -> list[dict]:
                      and customer else merchant_id)
         if recipient in used_recipients:
             continue
-
-        message = compose(category, merchant, trigger, customer, now=now)
-        if message is None:
+        key = suppression_key_for(trigger, merchant_id, now)
+        if store.is_suppressed(key):
             continue
-        if store.is_suppressed(message.suppression_key):
-            continue
-
-        conv_id = conversation_id(merchant_id, trigger, message.suppression_key)
+        conv_id = conversation_id(merchant_id, trigger, key)
         existing = store.conversation(conv_id)
         if existing and not existing.closed:
             continue  # thread already open; continue it via /v1/reply
+        used_recipients.add(recipient)
+        selected.append((trigger, merchant, category, customer, recipient, conv_id))
+
+    if not selected:
+        return []
+
+    # Compose in parallel under a wall-clock deadline.
+    composed: dict[int, object] = {}
+    deadline = time.monotonic() + TICK_BUDGET_S
+    with ThreadPoolExecutor(max_workers=min(MAX_COMPOSE_WORKERS, len(selected))) as pool:
+        pending = {
+            pool.submit(compose, category, merchant, trigger, customer, now=now): index
+            for index, (trigger, merchant, category, customer, _, _) in enumerate(selected)
+        }
+        try:
+            for future in as_completed(pending, timeout=max(0.05, deadline - time.monotonic())):
+                index = pending[future]
+                try:
+                    composed[index] = future.result()
+                except Exception:
+                    composed[index] = None  # a broken composition costs one action, not the tick
+        except TimeoutError:
+            for future in pending:
+                future.cancel()
+
+    actions: list[dict] = []
+    for index, (trigger, merchant, category, customer, _, conv_id) in enumerate(selected):
+        message = composed.get(index)
+        if message is None:
+            continue
+        merchant_id = merchant.get("merchant_id", "")
+        if store.is_suppressed(message.suppression_key):
+            continue
         if store.already_said(conv_id, message.body):
             continue
 
@@ -157,7 +198,6 @@ def plan(store: Store, now: str, available: list[str]) -> list[dict]:
         conversation.turns.append({"from": "vera", "body": message.body, "at": now})
         store.open_conversation(conversation)
         store.mark_sent(message.suppression_key, conv_id)
-        used_recipients.add(recipient)
 
         actions.append({
             "conversation_id": conv_id,
