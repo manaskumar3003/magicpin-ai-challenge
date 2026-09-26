@@ -76,15 +76,18 @@ def compose(category: dict, merchant: dict, trigger: dict,
         return None
 
     # Numbers the fixed scaffolding prints (e.g. "Studio11") are legitimate.
-    allowed = set(facts.allowed) | set(draft.allow)
+    allowed = set(facts.allowed)
+    for extra in draft.allow:          # strategies may pass "7:30pm", not just "7"
+        allowed |= facts_mod.numbers_in(extra)
     allowed |= facts_mod.numbers_in(voice.salutation)
     allowed |= facts_mod.numbers_in(facts.get("merchant_name"))
 
     ask = draft.ask_override or voice.ask(draft.cta_kind)
+    allowed |= facts_mod.numbers_in(ask)  # our own fixed copy ("5-minute job")
 
     if customer_facing:
         clinic = facts.get("merchant_name")
-        body = f"Hi {voice.salutation}, {clinic} here. {draft.hook}".strip()
+        body = f"{voice.greeting} {voice.salutation}, {clinic} here. {draft.hook}".strip()
     else:
         salutation = voice.salutation or facts.get("merchant_name")
         body = _join_salutation(salutation, draft.hook)

@@ -179,8 +179,9 @@ def build(category: dict, merchant: dict, trigger: dict,
 
     if peers.get("avg_rating"):
         facts.add("peer_rating", str(peers["avg_rating"]))
-    if peers.get("avg_reviews"):
-        facts.add("peer_reviews", f"{peers['avg_reviews']} reviews")
+    peer_reviews = thousands(peers.get("avg_review_count") or peers.get("avg_reviews"))
+    if peer_reviews:
+        facts.add("peer_reviews", f"{peer_reviews} reviews")
     if peers.get("scope"):
         facts.add("peer_scope", str(peers["scope"]).replace("_", " "))
 

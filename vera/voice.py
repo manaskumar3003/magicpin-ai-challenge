@@ -24,6 +24,10 @@ ASKS_CUSTOMER = {
         "en": "Reply CONFIRM and we'll keep it, or tell us a better time.",
         "hi": "CONFIRM bhej dijiye, ya behtar time bata dijiye.",
     },
+    "no_pressure_hold": {
+        "en": "Reply YES and we'll hold a spot for you — no commitment.",
+        "hi": "YES bhejiye, hum aapke liye spot hold kar lenge — koi commitment nahi.",
+    },
     "open_ended": {
         "en": "Works for you?",
         "hi": "Theek rahega?",
@@ -45,8 +49,8 @@ ASKS = {
         "hi": "Dekhna chahenge?",
     },
     "draft_offer": {
-        "en": "Want me to draft it for you?",
-        "hi": "Main aapke liye draft kar dun?",
+        "en": "It's a 5-minute job on my side — want me to draft it?",
+        "hi": "Mere liye 5 minute ka kaam hai — main draft kar dun?",
     },
     "ask_merchant": {
         "en": "What's been busiest for you this week?",
@@ -67,6 +71,7 @@ class Voice:
     vocab: list[str] = field(default_factory=list)
     lang: str = "en"          # "en" or "hi" — which language the *ask* uses
     salutation: str = ""
+    greeting: str = "Hi"
     facing: str = "merchant"  # "merchant" (from Vera) or "customer" (from the merchant)
 
     @property
@@ -97,6 +102,7 @@ def resolve(category: dict, merchant: dict, customer: dict | None = None) -> Voi
     slug = category.get("slug", "")
     category_voice = category.get("voice") or {}
     identity = merchant.get("identity") or {}
+    greeting = "Hi"
 
     if customer:
         c_identity = customer.get("identity")
@@ -106,6 +112,11 @@ def resolve(category: dict, merchant: dict, customer: dict | None = None) -> Voi
         name = str(c_identity.get("name") or "")
         # Names may carry a parenthetical ("Karthik (parent: Sumitra)") — greet the person.
         salutation = re.sub(r"\s*\(.*?\)", "", name).strip()
+        # Seniors get the respectful form: "Namaste Sharma ji".
+        age_band = str(c_identity.get("age_band") or "")
+        if c_identity.get("senior_citizen") or age_band.startswith(("60", "65", "70", "75")):
+            surname = re.sub(r"^(mr|mrs|ms|dr)\.?\s+", "", salutation, flags=re.I)
+            salutation, greeting = f"{surname} ji", "Namaste"
     else:
         preference = None
         languages = identity.get("languages") or []
@@ -121,5 +132,6 @@ def resolve(category: dict, merchant: dict, customer: dict | None = None) -> Voi
         vocab=[str(v) for v in category_voice.get("vocab_allowed") or []],
         lang="hi" if _wants_hindi(preference, languages) else "en",
         salutation=salutation,
+        greeting=greeting,
         facing="customer" if customer else "merchant",
     )

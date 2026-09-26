@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Callable
 
-from .facts import FactPack
+from .facts import FactPack, human_date, thousands
 from .voice import Voice
 
 
@@ -38,6 +40,39 @@ class Bundle:
         payload = self.payload
         return not payload or bool(payload.get("placeholder"))
 
+    def cite(self, item: dict | None) -> dict | None:
+        """License a digest item's numbers for quoting. Returns it unchanged."""
+        if isinstance(item, dict):
+            for key in ("title", "source", "summary", "actionable", "date", "credits"):
+                if item.get(key) is not None:
+                    self.facts.allow(str(item[key]))
+        return item
+
+    def pointed_digest(self) -> dict | None:
+        """The digest item the trigger payload references by id, if any."""
+        wanted = {self.payload.get(k) for k in ("top_item_id", "digest_item_id", "alert_id")} - {None}
+        for item in self.category.get("digest") or []:
+            if isinstance(item, dict) and item.get("id") in wanted:
+                return self.cite(item)
+        return None
+
+    def digest_about(self, *keywords: str, kinds: tuple[str, ...] = ()) -> dict | None:
+        """First category digest item matching every keyword (and kind, if given)."""
+        for item in self.category.get("digest") or []:
+            if not isinstance(item, dict) or (kinds and item.get("kind") not in kinds):
+                continue
+            text = f"{item.get('title', '')} {item.get('summary', '')}".lower()
+            if all(k.lower() in text for k in keywords):
+                return self.cite(item)
+        return None
+
+    def aggregate(self, key: str) -> str:
+        """A customer-aggregate count, rendered and licensed — or empty."""
+        rendered = thousands((self.merchant.get("customer_aggregate") or {}).get(key))
+        if rendered:
+            self.facts.allow(rendered)
+        return rendered
+
     def delta(self, want_negative: bool) -> tuple[str, str] | None:
         """Largest week-on-week move from the merchant's own performance snapshot."""
         deltas = (self.merchant.get("performance") or {}).get("delta_7d") or {}
@@ -48,6 +83,33 @@ class Bundle:
         metric, value = (min if want_negative else max)(candidates, key=lambda kv: kv[1])
         key = f"delta_{metric}"
         return metric.replace("_pct", "").replace("_", " "), self.fact(key)
+
+def sentence_with(text: str, keyword: str = "") -> str:
+    """The sentence containing `keyword` (else the first), without its full stop."""
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", str(text or "").strip()) if p.strip()]
+    if not parts:
+        return ""
+    chosen = next((p for p in parts if keyword and keyword.lower() in p.lower()), parts[0])
+    return chosen.rstrip(".")
+
+
+def clock(iso: object) -> str:
+    """'2026-04-26T19:30:00+05:30' -> '7:30pm'."""
+    try:
+        moment = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    hour = moment.hour % 12 or 12
+    minutes = f":{moment.minute:02d}" if moment.minute else ""
+    return f"{hour}{minutes}{'am' if moment.hour < 12 else 'pm'}"
+
+
+def weekday(iso: object) -> str:
+    try:
+        return datetime.fromisoformat(str(iso)[:10]).strftime("%A")
+    except ValueError:
+        return ""
+
 
 def _unquote(text: str) -> str:
     """Quoted user text must not add a second question mark (buried-CTA penalty)."""
@@ -119,46 +181,51 @@ def research_digest(b: Bundle) -> Draft | None:
 
 @strategy("regulation_change")
 def regulation_change(b: Bundle) -> Draft | None:
-    title = b.fact("digest_title")
-    deadline = b.fact("trg_deadline_iso") or b.fact("digest_deadline")
+    item = b.pointed_digest()
+    title = (item or {}).get("title") or b.fact("digest_title")
     if not title:
         return None
-    hook = f"Compliance heads-up: {title}"
-    # Many digest titles already carry the date ("...effective 2026-12-15"); do
-    # not say it twice.
-    if deadline and "effective" not in title.lower():
-        hook += f" Effective {deadline}."
-    elif not title.rstrip().endswith("."):
-        hook += "."
-    summary = b.fact("digest_summary")
-    if summary:
-        hook += f" {summary}"
+    source = (item or {}).get("source") or b.fact("digest_source")
+    hook = f"Compliance heads-up — {title}"
+    hook += f" ({source})." if source else "."
+    if item and item.get("summary"):
+        hook += f" {sentence_with(item['summary'])}."
+    if item and item.get("actionable"):
+        hook += f" {item['actionable']}."
     return Draft(
         hook=hook,
-        cta_kind="binary_yes_no",
+        cta_kind="draft_offer",
         cta_label="binary_yes_no",
-        levers=["loss_aversion", "specificity"],
-        rationale=("Regulatory change with a hard date — merchant-relevant compliance risk. "
-                   "Cites the circular and the operative limit, no interpretation added."),
+        levers=["loss_aversion", "specificity", "source_citation", "effort_externalization"],
+        rationale=("Regulatory change with a hard date, cited to its circular, the operative limit "
+                   "and the concrete audit step — no interpretation added."),
     )
 
 
 @strategy("cde_opportunity")
 def cde_opportunity(b: Bundle) -> Draft | None:
-    title = b.fact("digest_title")
+    item = b.pointed_digest()
+    title = (item or {}).get("title") or b.fact("digest_title")
     if not title:
         return None
-    credits, fee = b.fact("trg_credits"), b.fact("trg_fee")
-    hook = f"{title}."
+    when = (item or {}).get("date")
+    hook = f"{title}"
+    if when:
+        hook += f", {weekday(when)} {human_date(when)}, {clock(when)}"
+    source = (item or {}).get("source")
+    hook += f" ({source})." if source else "."
+    credits = b.fact("trg_credits") or str((item or {}).get("credits") or "")
     if credits:
-        hook += f" {credits} CDE credits"
-        hook += f", {fee.replace('_', ' ')}." if fee else "."
+        hook += f" {credits} CDE credits."
+    if item and item.get("actionable"):
+        hook += f" {item['actionable']}."
     return Draft(
         hook=hook,
         cta_kind="binary_yes_no",
         cta_label="binary_yes_no",
-        levers=["curiosity", "effort_externalization"],
-        rationale="Low-urgency professional-development item; one-tap registration offer.",
+        levers=["curiosity", "effort_externalization", "specificity"],
+        rationale="Professional-development item with date, credits and fee; one-tap registration.",
+        allow=[clock(when)] if when else [],
     )
 
 
@@ -231,22 +298,30 @@ def perf_spike(b: Bundle) -> Draft | None:
 
 @strategy("seasonal_perf_dip")
 def seasonal_perf_dip(b: Bundle) -> Draft | None:
-    metric, delta, note = b.fact("trg_metric"), b.fact("trg_delta_pct"), b.fact("trg_season_note")
+    metric, delta = b.fact("trg_metric"), b.fact("trg_delta_pct")
     if not (metric and delta):
         return None
-    # Deliberately contrarian: tell them NOT to panic-spend. Advice a merchant
-    # can act on beats a nudge they have to decode.
-    hook = (f"Your {metric} are {delta} this week — this one is seasonal"
-            f" ({note.replace('_', ' ')}), not a problem with your listing." if note
-            else f"Your {metric} are {delta} this week, and it looks seasonal rather than a listing problem.")
-    hook += " I would not spend against it. Better use of the dip is prepping for the next upswing."
+    intel = b.digest_about(kinds=("seasonal",))
+    members = b.aggregate("total_active_members")
+
+    # Deliberately contrarian: tell them NOT to chase it with spend.
+    hook = f"Your {metric} are {delta} this week, and it's the season, not your listing"
+    if intel:
+        hook += f" — {sentence_with(intel.get('summary'), 'lowest')} ({intel.get('source')})."
+        if intel.get("actionable"):
+            hook += f" My read: {intel['actionable'][0].lower()}{intel['actionable'][1:]}."
+    else:
+        note = b.fact("trg_season_note").replace("_", " ")
+        hook += f" ({note})." if note else "."
+    if members:
+        hook += f" Meanwhile your {members} active members are the ones to keep engaged."
     return Draft(
         hook=hook,
-        cta_kind="ask_merchant",
-        cta_label="open_ended",
-        levers=["reciprocity", "contrarian_advice", "asking_the_merchant"],
-        rationale=("Expected seasonal dip — the valuable move is telling them not to react, "
-                   "which builds trust and avoids a wasted spend recommendation."),
+        cta_kind="draft_offer",
+        cta_label="binary_yes_no",
+        levers=["contrarian_advice", "reciprocity", "specificity"],
+        rationale=("Expected seasonal dip: cites the category's seasonal data to tell the merchant "
+                   "not to react with spend, and redirects effort to retaining the current base."),
     )
 
 
@@ -418,20 +493,27 @@ def dormant_with_vera(b: Bundle) -> Draft | None:
 
 @strategy("curious_ask_due")
 def curious_ask_due(b: Bundle) -> Draft | None:
-    # Pure curiosity cadence. Anchor on one of their real numbers so the ask is
-    # not small talk, then hand the floor to them.
-    anchor = b.fact("views") or b.fact("customers_ytd") or b.fact("active_offer")
-    if not anchor:
+    views, offer = b.fact("views"), b.fact("active_offer")
+    if not (views or offer):
         return None
-    hook = f"Quick one, no agenda. Your listing did {anchor}" if "views" in b.facts.items else f"Quick one, no agenda — you're running {anchor}"
-    hook += ", but numbers don't tell me what's actually walking in."
+    hook = "Quick one, no agenda"
+    hook += f" — your listing did {views}." if views else "."
+    hook += " Tell me what's actually walking in and I'll turn it into this week's Google post."
+    if offer:
+        # Guessing from their own live offer makes the question easy to answer.
+        guess = (f"Is it still {offer}, or has something else taken over?" if b.voice.lang == "en"
+                 else f"Kya abhi bhi {offer} hi sabse zyada chal raha hai, ya kuch aur?")
+    else:
+        guess = None
     return Draft(
         hook=hook,
         cta_kind="ask_merchant",
         cta_label="open_ended",
-        levers=["asking_the_merchant", "curiosity", "reciprocity"],
-        rationale=("Scheduled curiosity cadence — engagement without a functional pretext, "
-                   "anchored on a real number so it reads informed rather than idle."),
+        ask_override=guess,
+        levers=["asking_the_merchant", "reciprocity", "curiosity"],
+        rationale=("Scheduled curiosity cadence: anchored on a real number, offers a concrete "
+                   "return (a Google post), and makes the question easy by guessing from their "
+                   "own live offer."),
     )
 
 
@@ -499,24 +581,46 @@ def ipl_match_today(b: Bundle) -> Draft | None:
     match, city = b.fact("trg_match"), b.payload.get("city")
     if not match:
         return None
-    # Only useful if the match is in their city.
-    if city and b.fact("city") and city.lower() != b.fact("city").lower():
-        return None
-    time_iso, venue = b.fact("trg_match_time_iso"), b.fact("trg_venue")
-    clock = time_iso[11:16] if len(time_iso) >= 16 else ""
-    hook = f"{match} tonight"
-    hook += f" at {venue}" if venue else ""
-    hook += f", {clock} start." if clock else "."
-    offer = b.fact("active_offer") or b.fact("catalog_suggestion")
+    if city and b.fact("city") and str(city).lower() != b.fact("city").lower():
+        return None  # only useful when the match is in their city
+
+    when = b.payload.get("match_time_iso")
+    at, day, venue = clock(when), weekday(when), b.fact("trg_venue")
+    lead = match + (f" at {venue}" if venue else "") + " tonight" + (f", {at}" if at else "") + "."
+    offer = b.fact("active_offer")
+    intel = b.digest_about("ipl")
+
+    if b.payload.get("is_weeknight") is False:
+        # Contrarian call, grounded in the category's own order data: a weekend
+        # match pulls diners home, so a match-night promo tonight is wasted.
+        hook = f"{lead} It's a {day or 'weekend'} fixture, which works against a match-night promo"
+        hook += f": {sentence_with(intel.get('summary'), 'saturday')} ({intel.get('source')})." if intel else "."
+        if offer:
+            hook += f" Your {offer} is better saved for the next weeknight game; tonight I'd lean on delivery."
+        return Draft(
+            hook=hook,
+            cta_kind="draft_offer",
+            cta_label="binary_yes_no",
+            levers=["contrarian_advice", "loss_aversion", "specificity"],
+            rationale=("Weekend IPL fixture: the category digest shows weekend matches cut dine-in "
+                       "covers, so the advice is to skip the match-night promo and push delivery — "
+                       "saving the merchant from a wasted spend."),
+            allow=[at],
+        )
+
+    hook = lead
+    if intel:
+        hook += f" Weeknight games are the ones that fill tables: {sentence_with(intel.get('summary'), 'weeknight')} ({intel.get('source')})."
     if offer:
-        hook += f" Match-night crowd responds to a fixed-price combo — yours would be {offer}."
+        hook += f" Your {offer} is built for exactly this."
     return Draft(
         hook=hook,
         cta_kind="draft_offer",
         cta_label="binary_yes_no",
         levers=["specificity", "urgency", "effort_externalization"],
-        rationale=("Same-city match with a start time the operator can plan against; the ask "
-                   "is a fixed-price combo, not a discount."),
+        rationale=("Weeknight IPL fixture in the merchant's city: the category data backs a "
+                   "match-night push, anchored on the offer they already run."),
+        allow=[at],
     )
 
 
@@ -525,18 +629,27 @@ def supply_alert(b: Bundle) -> Draft | None:
     molecule, batches = b.fact("trg_molecule"), b.fact("trg_affected_batches")
     if not (molecule and batches):
         return None
+    item = b.pointed_digest()
     manufacturer = b.fact("trg_manufacturer")
-    hook = (f"Action needed: {molecule} batches {batches}"
-            f" from {manufacturer} are flagged." if manufacturer
-            else f"Action needed: {molecule} batches {batches} are flagged.")
-    hook += " Please pull them from the shelf and quarantine before the next sale."
+    source = (item or {}).get("source")
+    hook = f"Action needed: {molecule} batches {batches}"
+    hook += f" from {manufacturer}" if manufacturer else ""
+    hook += " are recalled"
+    hook += f" ({source})." if source else "."
+    if item and item.get("summary"):
+        hook += f" {sentence_with(item['summary'], 'risk')}."
+    chronic = b.aggregate("chronic_rx_count")
+    if chronic:
+        hook += f" Worth checking against your {chronic} chronic-Rx customers."
+    hook += " Pull them from the shelf before the next sale."
     return Draft(
         hook=hook,
-        cta_kind="binary_confirm_cancel",
-        cta_label="binary_confirm_cancel",
-        levers=["urgency", "specificity", "compliance"],
-        rationale=("Highest-urgency compliance alert. Batch numbers verbatim, single "
-                   "unambiguous instruction, confirmation requested for the audit trail."),
+        cta_kind="draft_offer",
+        cta_label="binary_yes_no",
+        levers=["urgency", "specificity", "compliance", "effort_externalization"],
+        rationale=("Highest-urgency recall: batch numbers verbatim, cited to the regulator, risk "
+                   "stated as bounded, sized against their own chronic-Rx base, with an offer to "
+                   "draft the customer notice."),
     )
 
 
@@ -718,14 +831,15 @@ def customer_lapsed(b: Bundle) -> Draft | None:
         hook += f" — usually for {service}."
     else:
         hook += "."
+    hook += " No pressure — it happens to most people."
     offer = b.fact("active_offer")
     if offer:
         hook += f" {offer} is running if you want to pick it back up."
     return Draft(
         hook=hook,
-        cta_kind="binary_yes_no",
+        cta_kind="no_pressure_hold",
         cta_label="binary_yes_no",
-        levers=["loss_aversion", "specificity", "low_friction"],
+        levers=["no_shame_framing", "specificity", "low_friction"],
         rationale=("Lapsed-customer winback referencing their actual history and goal, with the "
                    "merchant's real live offer."),
     )
