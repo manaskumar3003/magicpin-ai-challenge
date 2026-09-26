@@ -25,6 +25,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 CANNED = "Thank you for contacting Dr. Meera's Dental Clinic! Our team will respond shortly."
+
+
+@pytest.fixture(autouse=True)
+def no_llm(monkeypatch):
+    """Tests never call a paid API. The deterministic path is what they assert on."""
+    monkeypatch.delenv("VERA_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 MEERA = "m_001_drmeera_dentist_delhi"
 
 
