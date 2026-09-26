@@ -22,7 +22,8 @@ class Bundle:
 
     @property
     def payload(self) -> dict:
-        return self.trigger.get("payload") or {}
+        payload = self.trigger.get("payload")
+        return payload if isinstance(payload, dict) else {}
 
     @property
     def kind(self) -> str:
@@ -183,9 +184,8 @@ def perf_dip(b: Bundle) -> Draft | None:
     window, baseline = b.fact("trg_window"), b.fact("trg_vs_baseline")
     hook = f"Your {metric} are {delta} over the last {window}"
     hook += f" — {baseline} in the prior window." if baseline else "."
-    gap = b.fact("ctr_gap")
-    if gap:
-        hook += f" Click-through is {gap}."
+    # Deliberately not also quoting the peer CTR gap: that is a second, separate
+    # signal, and the rubric penalises stacking facts over choosing one.
     suggestion = b.fact("active_offer") or b.fact("catalog_suggestion")
     if suggestion:
         hook += f" Fastest lever is a fresh post on {suggestion}."
@@ -258,9 +258,6 @@ def renewal_due(b: Bundle) -> Draft | None:
     amount, plan = b.fact("trg_renewal_amount"), b.fact("trg_plan") or b.fact("plan")
     hook = f"Your {plan} plan renews in {days.replace(' days', '')} days"
     hook += f" ({amount and '₹' + amount})." if amount else "."
-    views = b.fact("views")
-    if views:
-        hook += f" For reference, that plan carried {views} last month."
     return Draft(
         hook=hook,
         cta_kind="binary_yes_no",

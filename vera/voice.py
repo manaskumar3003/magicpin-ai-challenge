@@ -83,7 +83,7 @@ class Voice:
 def _wants_hindi(preference: str | None, languages: list[str]) -> bool:
     """Only code-mix when Hindi is genuinely the audience's language."""
     if preference:
-        normalised = preference.lower()
+        normalised = str(preference).lower()
         if normalised in {"en", "english"}:
             return False
         # "hi", "hi-en mix" -> yes. "ta-en mix", "kn-en mix" -> English, because
@@ -99,9 +99,11 @@ def resolve(category: dict, merchant: dict, customer: dict | None = None) -> Voi
     identity = merchant.get("identity") or {}
 
     if customer:
-        preference = (customer.get("identity") or {}).get("language_pref")
+        c_identity = customer.get("identity")
+        c_identity = c_identity if isinstance(c_identity, dict) else {}
+        preference = c_identity.get("language_pref")
         languages: list[str] = []
-        name = (customer.get("identity") or {}).get("name") or ""
+        name = str(c_identity.get("name") or "")
         # Names may carry a parenthetical ("Karthik (parent: Sumitra)") — greet the person.
         salutation = re.sub(r"\s*\(.*?\)", "", name).strip()
     else:

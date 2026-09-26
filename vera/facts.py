@@ -9,22 +9,46 @@ from typing import Any
 NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 
 
-def numbers_in(text: str) -> set[str]:
-    return set(NUMBER.findall(text or ""))
+def numbers_in(text: Any) -> set[str]:
+    return set(NUMBER.findall("" if text is None else str(text)))
 
 
-def pct(value: float, digits: int = 1) -> str:
+def as_number(value: Any) -> float | None:
+    """Coerce to a number, or None. Pushed context is not guaranteed numeric."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(str(value).replace(",", "").replace("%", "").replace("₹", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def thousands(value: Any) -> str:
+    """12345 -> '12,345'. Empty string when not numeric, so the fact is skipped."""
+    number = as_number(value)
+    return "" if number is None else f"{int(number):,}"
+
+
+def pct(value: Any, digits: int = 1) -> str:
     """0.021 -> '2.1%'. Whole numbers lose the decimal: 0.3 -> '30%'."""
-    scaled = value * 100
+    number = as_number(value)
+    if number is None:
+        return ""
+    scaled = number * 100
     if abs(scaled - round(scaled)) < 0.05:
         return f"{round(scaled):d}%"
     return f"{scaled:.{digits}f}%"
 
 
-def signed_pct(value: float) -> str:
+def signed_pct(value: Any) -> str:
     """-0.5 -> '-50%', 0.18 -> '+18%'."""
-    body = pct(abs(value))
-    return f"{'+' if value >= 0 else '-'}{body}"
+    number = as_number(value)
+    if number is None:
+        return ""
+    body = pct(abs(number))
+    return "" if not body else f"{'+' if number >= 0 else '-'}{body}"
 
 
 def human_date(iso: str | None) -> str:
@@ -41,11 +65,8 @@ def human_date(iso: str | None) -> str:
 
 
 def money(value: Any) -> str:
-    try:
-        amount = int(float(str(value).replace(",", "").replace("₹", "")))
-    except (TypeError, ValueError):
-        return str(value)
-    return f"₹{amount:,}"
+    number = as_number(value)
+    return str(value) if number is None else f"₹{int(number):,}"
 
 
 @dataclass
@@ -55,12 +76,15 @@ class FactPack:
     items: dict[str, str] = field(default_factory=dict)
     allowed: set[str] = field(default_factory=set)
 
-    def add(self, key: str, text: str | None) -> None:
-        if text:
-            self.items[key] = text
-            self.allow(text)
+    def add(self, key: str, text: Any) -> None:
+        """Store a fact. Non-string values are coerced; empty values are skipped."""
+        if text is None or text == "":
+            return
+        rendered = text if isinstance(text, str) else str(text)
+        self.items[key] = rendered
+        self.allow(rendered)
 
-    def allow(self, text: str) -> None:
+    def allow(self, text: Any) -> None:
         """License every number in `text` without storing it as a quotable fact."""
         self.allowed |= numbers_in(text)
 
@@ -112,10 +136,14 @@ def build(category: dict, merchant: dict, trigger: dict,
           customer: dict | None = None) -> FactPack:
     """Flatten the four contexts into quotable, number-licensed facts."""
     facts = FactPack()
-    identity = merchant.get("identity") or {}
-    performance = merchant.get("performance") or {}
+    identity = merchant.get("identity")
+    identity = identity if isinstance(identity, dict) else {}
+    performance = merchant.get("performance")
+    performance = performance if isinstance(performance, dict) else {}
     peers = category.get("peer_stats") or {}
-    payload = trigger.get("payload") or {}
+    peers = peers if isinstance(peers, dict) else {}
+    payload = trigger.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
 
     # --- identity -----------------------------------------------------------
     facts.add("merchant_name", identity.get("name"))
@@ -127,24 +155,27 @@ def build(category: dict, merchant: dict, trigger: dict,
         facts.add("gbp_unverified", "Google listing is not yet verified")
 
     # --- performance, and how it reads against peers ------------------------
-    window = performance.get("window_days")
-    if performance.get("views") is not None:
-        facts.add("views", f"{performance['views']:,} profile views in {window}d")
-    if performance.get("calls") is not None:
-        facts.add("calls", f"{performance['calls']} calls in {window}d")
-    if performance.get("directions") is not None:
-        facts.add("directions", f"{performance['directions']} direction requests in {window}d")
-    if performance.get("leads") is not None:
-        facts.add("leads", f"{performance['leads']} leads in {window}d")
-    if performance.get("ctr") is not None:
-        facts.add("ctr", pct(performance["ctr"]))
-        if peers.get("avg_ctr"):
-            gap = peers["avg_ctr"] - performance["ctr"]
-            facts.add("peer_ctr", pct(peers["avg_ctr"]))
+    window = thousands(performance.get("window_days"))
+    suffix = f" in {window}d" if window else ""
+    for key, label in (("views", "profile views"), ("calls", "calls"),
+                       ("directions", "direction requests"), ("leads", "leads")):
+        rendered = thousands(performance.get(key))
+        if rendered:
+            facts.add(key, f"{rendered} {label}{suffix}")
+
+    own_ctr, peer_ctr = as_number(performance.get("ctr")), as_number(peers.get("avg_ctr"))
+    if own_ctr is not None:
+        facts.add("ctr", pct(own_ctr))
+        if peer_ctr:
+            facts.add("peer_ctr", pct(peer_ctr))
+            gap = peer_ctr - own_ctr
             if gap > 0:
-                facts.add("ctr_gap", f"{pct(gap)} below the {pct(peers['avg_ctr'])} peer median")
-    for metric, delta in (performance.get("delta_7d") or {}).items():
-        facts.add(f"delta_{metric}", signed_pct(delta))
+                facts.add("ctr_gap", f"{pct(gap)} below the {pct(peer_ctr)} peer median")
+
+    deltas = performance.get("delta_7d")
+    if isinstance(deltas, dict):
+        for metric, delta in deltas.items():
+            facts.add(f"delta_{metric}", signed_pct(delta))
 
     if peers.get("avg_rating"):
         facts.add("peer_rating", str(peers["avg_rating"]))
@@ -168,21 +199,29 @@ def build(category: dict, merchant: dict, trigger: dict,
         facts.add("catalog_suggestion", unused[0])
 
     # --- audience -----------------------------------------------------------
-    aggregate = merchant.get("customer_aggregate") or {}
-    if aggregate.get("total_unique_ytd"):
-        facts.add("customers_ytd", f"{aggregate['total_unique_ytd']} unique customers YTD")
-    if aggregate.get("lapsed_180d_plus"):
-        facts.add("lapsed", f"{aggregate['lapsed_180d_plus']} lapsed past 180 days")
-    if aggregate.get("retention_6mo_pct") is not None:
-        facts.add("retention", f"{pct(aggregate['retention_6mo_pct'])} 6-month retention")
+    aggregate = merchant.get("customer_aggregate")
+    aggregate = aggregate if isinstance(aggregate, dict) else {}
+    ytd = thousands(aggregate.get("total_unique_ytd"))
+    if ytd:
+        facts.add("customers_ytd", f"{ytd} unique customers YTD")
+    lapsed = thousands(aggregate.get("lapsed_180d_plus"))
+    if lapsed:
+        facts.add("lapsed", f"{lapsed} lapsed past 180 days")
+    retention = pct(aggregate.get("retention_6mo_pct"))
+    if retention:
+        facts.add("retention", f"{retention} 6-month retention")
     for key, value in aggregate.items():
-        if key.endswith("_count") and isinstance(value, int):
-            facts.add(key, f"{value} {key[:-6].replace('_', ' ')}")
+        if key.endswith("_count"):
+            rendered = thousands(value)
+            if rendered:
+                facts.add(key, f"{rendered} {key[:-6].replace('_', ' ')}")
 
     # --- subscription -------------------------------------------------------
-    subscription = merchant.get("subscription") or {}
-    if subscription.get("days_remaining") is not None:
-        facts.add("days_remaining", f"{subscription['days_remaining']} days")
+    subscription = merchant.get("subscription")
+    subscription = subscription if isinstance(subscription, dict) else {}
+    remaining = thousands(subscription.get("days_remaining"))
+    if remaining:
+        facts.add("days_remaining", f"{remaining} days")
     facts.add("plan", subscription.get("plan"))
     facts.add("subscription_status", subscription.get("status"))
 
@@ -192,10 +231,13 @@ def build(category: dict, merchant: dict, trigger: dict,
         if note:
             facts.add(f"signal_{note[0]}", note[1])
     for theme in merchant.get("review_themes") or []:
+        if not isinstance(theme, dict):
+            continue
         label = str(theme.get("theme", "")).replace("_", " ")
-        if theme.get("occurrences_30d"):
+        occurrences = thousands(theme.get("occurrences_30d"))
+        if occurrences:
             facts.add(f"review_{theme['theme']}",
-                      f"{theme['occurrences_30d']} reviews in 30d mention {label}")
+                      f"{occurrences} reviews in 30d mention {label}")
         if theme.get("common_quote"):
             facts.add(f"quote_{theme['theme']}", theme["common_quote"])
 
@@ -223,8 +265,9 @@ def build(category: dict, merchant: dict, trigger: dict,
         facts.add("digest_title", item.get("title"))
         facts.add("digest_source", item.get("source"))
         facts.add("digest_summary", str(item.get("summary", ""))[:240])
-        if item.get("trial_n"):
-            facts.add("digest_trial_n", f"{item['trial_n']:,}-patient trial")
+        trial_n = thousands(item.get("trial_n"))
+        if trial_n:
+            facts.add("digest_trial_n", f"{trial_n}-patient trial")
         if item.get("patient_segment"):
             facts.add("digest_segment", str(item["patient_segment"]).replace("_", " "))
         if item.get("deadline") or item.get("effective_date"):
@@ -237,7 +280,10 @@ def build(category: dict, merchant: dict, trigger: dict,
         if isinstance(value, bool):
             continue
         if isinstance(value, (int, float)):
-            rendered = signed_pct(value) if "pct" in key and abs(value) <= 1 else f"{value:,}" if isinstance(value, int) else str(value)
+            if "pct" in key and abs(value) <= 1:
+                rendered = signed_pct(value)
+            else:
+                rendered = thousands(value) if isinstance(value, int) else str(value)
             facts.add(f"trg_{key}", rendered)
         elif isinstance(value, str):
             looks_dated = key.endswith(("_date", "_iso", "_at")) or key == "date"
