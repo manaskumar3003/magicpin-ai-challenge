@@ -553,3 +553,13 @@ def test_artefact_matches_the_advice_given(loaded, data):
     move = respond(loaded, action["conversation_id"], "ok do it", action["merchant_id"], 2)
     assert "delivery" in move["body"].lower()
     assert "Buy 1 Pizza" not in move["body"]
+
+
+@pytest.mark.parametrize("key, expected", [
+    ("sk-ant-abc", "anthropic"), ("AIzaSyXYZ", "gemini"), ("sk-proj-123", "openai")])
+def test_llm_provider_follows_the_key(monkeypatch, key, expected):
+    from vera import llm
+    monkeypatch.setenv("VERA_LLM_API_KEY", key)
+    monkeypatch.delenv("VERA_LLM_MODEL", raising=False)
+    assert llm.provider() == expected
+    assert llm.model() == llm.DEFAULT_MODELS[expected]
