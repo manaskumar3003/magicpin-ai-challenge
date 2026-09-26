@@ -1,0 +1,13 @@
+# virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+
+# generated from dataset/ seeds — reproduce with:
+#   cd dataset && python generate_dataset.py --out ../expanded
+expanded/
+
+# local secrets
+.env
+secrets.local.json
+.pytest_cache/
